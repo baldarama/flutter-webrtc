@@ -33,6 +33,7 @@ import android.view.WindowManager;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 
 import com.cloudwebrtc.webrtc.audio.AudioSwitchManager;
 import com.cloudwebrtc.webrtc.audio.AudioUtils;
@@ -61,6 +62,7 @@ import org.webrtc.Camera2Enumerator;
 import org.webrtc.Camera2Helper;
 import org.webrtc.CameraEnumerator;
 import org.webrtc.CameraVideoCapturer;
+import org.webrtc.HighSpeedCamera2Capturer;
 import org.webrtc.MediaConstraints;
 import org.webrtc.MediaStream;
 import org.webrtc.MediaStreamTrack;
@@ -346,7 +348,7 @@ public class GetUserMediaImpl {
      * @return String value of "facingMode" constraints in "GUM" or <tt>null</tt> if not specified.
      */
     private String getFacingMode(ConstraintsMap mediaConstraints) {
-        return mediaConstraints == null ? null : mediaConstraints.getString("facingMode");
+        return mediaConstraints == null ? null : mediaConstraints.getConstrainString("facingMode");
     }
 
     /**
@@ -358,7 +360,10 @@ public class GetUserMediaImpl {
     private String getSourceIdConstraint(ConstraintsMap mediaConstraints) {
         if (mediaConstraints != null
                 && mediaConstraints.hasKey("deviceId")) {
-            return mediaConstraints.getString("deviceId");
+            String deviceId = mediaConstraints.getConstrainString("deviceId");
+            if (deviceId != null) {
+                return deviceId;
+            }
         }
         if (mediaConstraints != null
                 && mediaConstraints.hasKey("optional")
@@ -682,7 +687,8 @@ public class GetUserMediaImpl {
      * @return Returns the integer at the key, or the `ideal` property if it is a map.
      */
     @Nullable
-    private Integer getConstrainInt(@Nullable ConstraintsMap constraintsMap, String key) {
+    @VisibleForTesting
+    static Integer getConstrainInt(@Nullable ConstraintsMap constraintsMap, String key) {
         if (constraintsMap == null) {
             return null;
         }
@@ -706,10 +712,8 @@ public class GetUserMediaImpl {
         }
 
         if (constraintsMap.getType(key) == ObjectType.Map) {
-            ConstraintsMap innerMap = constraintsMap.getMap(key);
-            if (constraintsMap.getType("ideal") == ObjectType.Number) {
-                return innerMap.getInt("ideal");
-            }
+            // {ideal: 1280}: read "ideal" from the inner map, as a number or a numeric string.
+            return getConstrainInt(constraintsMap.getMap(key), "ideal");
         }
 
         return null;
@@ -764,12 +768,16 @@ public class GetUserMediaImpl {
         final boolean requestedFacingFront = isFacing;
         for (Map.Entry<String, VideoCapturerInfoEx> entry : mVideoCapturers.entrySet()) {
             VideoCapturerInfoEx existing = entry.getValue();
+            // Screen capturers are registered with a null cameraName, so these
+            // checks must run before cameraName is dereferenced below.
+            if (existing.isScreenCapture || existing.primaryTrackId != null
+                    || existing.videoSource == null || existing.cameraName == null) {
+                continue;
+            }
             boolean sameCamera = (deviceId != null && !deviceId.isEmpty())
                     ? existing.cameraName.equals(deviceId)
                     : cameraEnumerator.isFrontFacing(existing.cameraName) == requestedFacingFront;
-            if (!existing.isScreenCapture && existing.primaryTrackId == null
-                    && existing.videoSource != null && existing.cameraName != null
-                    && sameCamera) {
+            if (sameCamera) {
                 Log.w(TAG, "getUserMedia(video): camera already active (track=" + entry.getKey()
                         + "), reusing VideoSource to prevent concurrent camera access");
                 return buildSharedVideoTrack(existing, entry.getKey(), mediaStream);
@@ -803,9 +811,6 @@ public class GetUserMediaImpl {
             return null;
         }
 
-        videoCapturer.initialize(
-                surfaceTextureHelper, applicationContext, videoSource.getCapturerObserver());
-
         VideoCapturerInfoEx info = new VideoCapturerInfoEx();
 
         Integer videoWidth = getConstrainInt(videoConstraintsMap, "width");
@@ -828,6 +833,18 @@ public class GetUserMediaImpl {
                 : videoConstraintsMandatory != null && videoConstraintsMandatory.hasKey("minFrameRate")
                 ? videoConstraintsMandatory.getInt("minFrameRate")
                 : DEFAULT_FPS;
+
+        if (videoCapturer instanceof Camera2Capturer
+                && HighSpeedCamera2Capturer.isSupported(
+                applicationContext, deviceId, targetWidth, targetHeight, targetFps)) {
+            Log.i(TAG, "Using constrained high-speed Camera2 capturer for "
+                    + targetWidth + "x" + targetHeight + "@" + targetFps);
+            videoCapturer = new HighSpeedCamera2Capturer(
+                    applicationContext, deviceId, cameraEventsHandler);
+        }
+
+        videoCapturer.initialize(
+                surfaceTextureHelper, applicationContext, videoSource.getCapturerObserver());
 
         info.width = targetWidth;
         info.height = targetHeight;

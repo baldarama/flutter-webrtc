@@ -31,6 +31,12 @@ class FlutterPeerConnectionObserver : public RTCPeerConnectionObserver {
   virtual void OnDataChannel(
       scoped_refptr<RTCDataChannel> data_channel) override;
   virtual void OnRenegotiationNeeded() override;
+  virtual void OnIceSelectedCandidatePairChanged(
+      scoped_refptr<RTCIceCandidate> local,
+      scoped_refptr<RTCIceCandidate> remote,
+      int64_t last_data_received_ms,
+      const string reason,
+      int64_t estimated_disconnected_time_ms) override;
 
   scoped_refptr<RTCMediaStream> MediaStreamForId(const std::string& id);
 
@@ -42,6 +48,11 @@ class FlutterPeerConnectionObserver : public RTCPeerConnectionObserver {
   std::unique_ptr<EventChannelProxy> event_channel_;
   scoped_refptr<RTCPeerConnection> peerconnection_;
   std::map<std::string, scoped_refptr<RTCMediaStream>> remote_streams_;
+  // Remote tracks indexed by id. `remote_streams_` is only populated by
+  // OnAddStream, which never fires under Unified Plan, so it cannot be used to
+  // resolve receiver tracks. Entries are dropped in OnRemoveTrack and, at the
+  // latest, when this observer is destroyed with the peer connection.
+  std::map<std::string, scoped_refptr<RTCMediaTrack>> remote_tracks_;
   FlutterWebRTCBase* base_;
   std::string id_;
 };
@@ -128,6 +139,18 @@ class FlutterPeerConnection {
                               std::string rtpSenderId,
                               const EncodableMap& parameters,
                               std::unique_ptr<MethodResultProxy> result);
+
+  // Sets the sender-wide FEC protection policy. A null `fecProtection`
+  // restores the adaptive default.
+  void RtpSenderSetFecProtection(RTCPeerConnection* pc,
+                                 std::string rtpSenderId,
+                                 const EncodableValue& fecProtection,
+                                 std::unique_ptr<MethodResultProxy> result);
+
+  // Returns {"fecProtection": map or null} for the sender.
+  void RtpSenderGetFecProtection(RTCPeerConnection* pc,
+                                 std::string rtpSenderId,
+                                 std::unique_ptr<MethodResultProxy> result);
 
   void RtpTransceiverStop(RTCPeerConnection* pc,
                           std::string transceiverId,
